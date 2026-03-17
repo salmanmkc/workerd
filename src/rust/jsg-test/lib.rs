@@ -22,6 +22,13 @@ mod ffi {
         value: KjMaybe<Local>,
     }
 
+    enum GcType {
+        /// Full (major) GC — collects both young and old generations, plus cppgc heap.
+        Full = 0,
+        /// Minor (scavenge) GC — collects only the young generation.
+        Minor = 1,
+    }
+
     unsafe extern "C++" {
         include!("workerd/rust/jsg-test/ffi.h");
         type TestHarness;
@@ -37,12 +44,12 @@ mod ffi {
         pub unsafe fn eval(self: &EvalContext, code: &str) -> EvalResult;
         pub unsafe fn set_global(self: &EvalContext, name: &str, value: Local);
 
-        /// Triggers a full garbage collection for testing purposes.
+        /// Triggers garbage collection for testing purposes.
         /// Note: For GC to actually collect objects, they must not be reachable from the
         /// current HandleScope.
         #[expect(clippy::allow_attributes)] // Only used in tests, but #[expect(dead_code)] fails during test builds
         #[allow(dead_code)]
-        pub unsafe fn request_gc(isolate: *mut Isolate);
+        pub unsafe fn request_gc(isolate: *mut Isolate, gc_type: GcType);
 
         /// Creates a V8 object with the C++ `WORKERD_WRAPPABLE_TAG` in its internal fields.
         /// Used to test that Rust unwrap correctly rejects non-Rust wrappable objects.
@@ -193,9 +200,11 @@ impl Harness {
     }
 
     pub fn request_gc(lock: &mut jsg::Lock) {
-        unsafe {
-            ffi::request_gc(lock.isolate().as_ffi());
-        }
+        unsafe { ffi::request_gc(lock.isolate().as_ffi(), ffi::GcType::Full) };
+    }
+
+    pub fn request_minor_gc(lock: &mut jsg::Lock) {
+        unsafe { ffi::request_gc(lock.isolate().as_ffi(), ffi::GcType::Minor) };
     }
 
     /// Creates a V8 object tagged with the C++ `WORKERD_WRAPPABLE_TAG`.

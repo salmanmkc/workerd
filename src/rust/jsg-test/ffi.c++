@@ -110,14 +110,26 @@ void TestHarness::run_in_context(
   });
 }
 
-void request_gc(Isolate* isolate) {
-  // Request V8 garbage collection
-  isolate->RequestGarbageCollectionForTesting(
-      v8::Isolate::GarbageCollectionType::kFullGarbageCollection);
-
-  // Also explicitly trigger cppgc collection for the CppHeap
-  if (auto* cppHeap = isolate->GetCppHeap()) {
-    cppHeap->CollectGarbageForTesting(cppgc::EmbedderStackState::kNoHeapPointers);
+void request_gc(Isolate* isolate, GcType gc_type) {
+  switch (gc_type) {
+    case GcType::Full:
+      isolate->RequestGarbageCollectionForTesting(
+          v8::Isolate::GarbageCollectionType::kFullGarbageCollection);
+      if (auto* cppHeap = isolate->GetCppHeap()) {
+        cppHeap->CollectGarbageForTesting(cppgc::EmbedderStackState::kNoHeapPointers);
+      }
+      break;
+    case GcType::Minor:
+      isolate->RequestGarbageCollectionForTesting(
+          v8::Isolate::GarbageCollectionType::kMinorGarbageCollection);
+      // V8's minor GC (scavenge) only collects V8's young generation heap.
+      // CppgcShim objects live on the cppgc heap, so we must also trigger
+      // cppgc's young generation collection to actually reclaim them.
+      if (auto* cppHeap = isolate->GetCppHeap()) {
+        cppHeap->CollectGarbageInYoungGenerationForTesting(
+            cppgc::EmbedderStackState::kNoHeapPointers);
+      }
+      break;
   }
 }
 

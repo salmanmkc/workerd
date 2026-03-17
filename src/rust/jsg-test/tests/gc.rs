@@ -1061,3 +1061,72 @@ fn nullable_ref_undefined_does_not_crash_during_gc() {
         Ok(())
     });
 }
+
+// ---------------------------------------------------------------------------
+// Rc<NativeState> shared ownership — native object outlives Ref but is
+// dropped when V8 GC collects the JS wrapper.
+// ---------------------------------------------------------------------------
+
+static NATIVE_STATE_DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct NativeState {
+    value: u64,
+}
+
+impl Drop for NativeState {
+    fn drop(&mut self) {
+        NATIVE_STATE_DROPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[jsg_resource]
+struct NativeOwnerResource {
+    state: std::rc::Rc<NativeState>,
+}
+
+#[jsg_resource]
+impl NativeOwnerResource {
+    #[jsg_method]
+    fn get_value(&self) -> jsg::Number {
+        jsg::Number::new(self.state.value as f64)
+    }
+}
+
+/// A Rust resource holds an `Rc<NativeState>`. After wrapping for JS and
+/// dropping the Rust `Ref`, the native state is kept alive by the CppgcShim.
+/// Minor (young-generation) GC must collect the wrapper and drop the native
+/// state — proving the ResetRoot / detachLater path works for Rust resources.
+#[test]
+fn rc_native_object_dropped_on_minor_gc() {
+    NATIVE_STATE_DROPS.store(0, Ordering::SeqCst);
+
+    let harness = crate::Harness::new();
+    let state = std::rc::Rc::new(NativeState { value: 99 });
+    let state_clone = state.clone();
+
+    harness.run_in_context(|lock, _ctx| {
+        let resource = NativeOwnerResource::alloc(lock, NativeOwnerResource { state: state_clone });
+
+        // Wrap for JS so CppgcShim takes ownership of the Wrappable.
+        let _wrapped = NativeOwnerResource::wrap(resource.clone(), lock);
+
+        // Drop the Rust Ref. CppgcShim still keeps the resource alive.
+        std::mem::drop(resource);
+        assert_eq!(NATIVE_STATE_DROPS.load(Ordering::SeqCst), 0);
+        Ok(())
+    });
+
+    // Drop the external Rc clone. The resource's Rc inside the Wrappable
+    // is the last one, but the Wrappable is alive (held by CppgcShim).
+    std::mem::drop(state);
+    assert_eq!(NATIVE_STATE_DROPS.load(Ordering::SeqCst), 0);
+
+    // Minor GC collects the young-generation wrapper via the ResetRoot path,
+    // which detaches the CppgcShim → drops kj::Own<Wrappable> → drops the
+    // resource → drops Rc<NativeState> → NativeState is dropped.
+    harness.run_in_context(|lock, _ctx| {
+        crate::Harness::request_minor_gc(lock);
+        assert_eq!(NATIVE_STATE_DROPS.load(Ordering::SeqCst), 1);
+        Ok(())
+    });
+}

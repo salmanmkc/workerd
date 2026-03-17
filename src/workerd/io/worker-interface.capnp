@@ -97,7 +97,7 @@ struct Trace @0x8e8d911203762d34 {
     email @16 :EmailEventInfo;
     trace @18 :TraceEventInfo;
     hibernatableWebSocket @20 :HibernatableWebSocketEventInfo;
-    connect @28 :ConnectEventInfo;
+    connect @29 :ConnectEventInfo;
   }
   struct FetchEventInfo {
     method @0 :HttpMethod;

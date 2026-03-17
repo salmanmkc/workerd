@@ -140,21 +140,15 @@ kj::Promise<void> ServiceWorkerGlobalScope::connect(kj::String host,
     auto& ioContext = IoContext::current();
     jsg::Lock& js = lock;
 
-    auto input = kj::str("fake://", host);
-    auto url = JSG_REQUIRE_NONNULL(
-        jsg::Url::tryParse(input.asPtr()), TypeError, "Specified address could not be parsed.");
-    auto hostName = url.getHostname();
-    auto port = url.getPort();
-    JSG_REQUIRE(hostName != ""_kj, TypeError, "Specified address is missing hostname.");
-    JSG_REQUIRE(port != ""_kj, TypeError, "Specified address is missing port.");
-
-    // TLS support is not implemented so far.
+    // TLS support is not implemented so far. Note that setupSocket() expects the domain parameter
+    // to be set to the expected host name using startTLS, so that it can be provided to the TLS
+    // callback, so we'd need to change that or figure out a way to get the host domain.
     auto nullTlsStarter = kj::heap<kj::TlsStarterCallback>();
     // We set isDefaultFetchPort to false here – sockets.c++ sets it for ports 443 and 8080 to
     // provide a more descriptive error message for HTTP, but this is not relevant on the TCP server
     // side.
-    jsg::Ref<Socket> jsSocket = setupSocket(js, kj::mv(ownConnection), kj::mv(host), kj::none,
-        kj::mv(nullTlsStarter), SecureTransportKind::OFF, kj::str(hostName), false, kj::none);
+    jsg::Ref<Socket> jsSocket = setupSocket(js, kj::mv(ownConnection), kj::none, kj::none,
+        kj::mv(nullTlsStarter), SecureTransportKind::OFF, kj::none, false, kj::none);
     // handleProxyStatus() is required to indicate that the socket was opened properly. Since the
     // connection is already open at this point, exception handling is not required.
     jsSocket->handleProxyStatus(js, kj::Promise<kj::Maybe<kj::Exception>>(kj::none));

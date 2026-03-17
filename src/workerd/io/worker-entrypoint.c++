@@ -565,6 +565,8 @@ kj::Promise<void> WorkerEntrypoint::connect(kj::StringPtr host,
     JSG_FAIL_REQUIRE(TypeError, "Incoming CONNECT on a worker not supported");
   }
 
+  // TODO(soon): Implement basic TLS support for connect handler.
+  JSG_REQUIRE(!settings.useTls, Error, "Incoming CONNECT with TLS not supported");
   // Capture workerTracer, see request() for rationale.
   kj::Maybe<BaseTracer&> workerTracer;
 

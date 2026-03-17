@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 #pragma once
 
 #include <workerd/jsg/modules.capnp.h>
@@ -54,7 +58,8 @@ class Wrappable: public ::workerd::jsg::Wrappable {
   // which drops ResourceOwner<R> → drops Rc<R> → resource may drop.
   uintptr_t data[2];
 #ifndef NDEBUG
-  uintptr_t debug_type_id = 0;
+  // Rust TypeId is 128 bits, stored as two 64-bit halves.
+  uintptr_t debug_type_id[2] = {0, 0};
 #endif
 };
 
@@ -67,7 +72,7 @@ struct ResourceDescriptor;
 kj::Rc<Wrappable> wrappable_new(uintptr_t data_ptr, uintptr_t vtable_ptr);
 kj::Rc<Wrappable> wrappable_to_rc(Wrappable& wrappable);
 void wrappable_add_strong_ref(Wrappable& wrappable);
-void wrappable_remove_strong_ref(Wrappable& wrappable);
+void wrappable_remove_strong_ref(Wrappable& wrappable, bool is_strong);
 void wrappable_visit_ref(
     Wrappable& wrappable, uintptr_t* ref_parent, bool* ref_strong, GcVisitor* visitor);
 
@@ -147,14 +152,15 @@ int64_t local_bigint64_array_get(Isolate* isolate, const Local& array, size_t in
 uint64_t local_biguint64_array_get(Isolate* isolate, const Local& array, size_t index);
 
 // Global<T>
-void global_reset(Global* value);
+void global_reset(Global& value);
 Global global_clone(Isolate* isolate, const Global& value);
 Local global_to_local(Isolate* isolate, const Global& value);
 
 // Wrappable - data access (used by wrappable_invoke_* callbacks from C++)
 const uintptr_t* wrappable_data(const Wrappable& wrappable);
-void wrappable_set_type_id(Wrappable& wrappable, uintptr_t type_id);
-uintptr_t wrappable_type_id(const Wrappable& wrappable);
+uint wrappable_strong_refcount(const Wrappable& wrappable);
+void wrappable_set_type_id(Wrappable& wrappable, uintptr_t type_id_lo, uintptr_t type_id_hi);
+const uintptr_t* wrappable_type_id(const Wrappable& wrappable);
 
 // Wrappers
 Local wrap_resource(Isolate* isolate, kj::Rc<Wrappable> wrappable, const Global& tmpl);

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 //! GC (garbage collection) tests for Rust resources.
 //!
 //! These tests verify that Rust resources are properly cleaned up when:
@@ -1088,14 +1092,97 @@ struct NativeOwnerResource {
 impl NativeOwnerResource {
     #[jsg_method]
     fn get_value(&self) -> jsg::Number {
+        #[expect(clippy::cast_precision_loss)]
         jsg::Number::new(self.state.value as f64)
     }
 }
 
+/// Regression test for the `strong` flag bug in `wrappable_remove_strong_ref`.
+///
+/// When a parent resource (with a JS wrapper) holds a `Ref<Child>`, GC tracing
+/// transitions the child's ref from strong→weak via `visitRef`, which calls
+/// `removeStrongRef()` once.
+///
+/// **Bug**: `wrappable_remove_strong_ref` always passed `strong=true` to
+/// `maybeDeferDestruction`, so when the parent was later collected and the
+/// child `Ref` dropped, `~RefToDelete` called `removeStrongRef()` a second
+/// time — underflowing the strong refcount.
+///
+/// This test keeps a direct Rust ref to the child alive so we can observe
+/// the strong refcount after the parent's traced ref is dropped by GC.
+/// With the bug: `strong_refcount()` returns 0 instead of 1.
+#[test]
+#[cfg(debug_assertions)]
+fn traced_ref_drop_respects_strong_flag() {
+    let harness = crate::Harness::new();
+    let mut child_holder: Option<jsg::Ref<SimpleResource>> = None;
+
+    harness.run_in_context(|lock, _ctx| {
+        let child = SimpleResource::alloc(
+            lock,
+            SimpleResource {
+                name: "traced_child".to_owned(),
+            },
+        );
+
+        // strongRefcount = 1 (our ref).
+        assert_eq!(child.strong_refcount(), 1);
+
+        let parent = ParentResource::alloc(
+            lock,
+            ParentResource {
+                child: child.clone(),
+                optional_child: None,
+            },
+        );
+
+        // strongRefcount = 2 (our ref + parent's ref).
+        assert_eq!(child.strong_refcount(), 2);
+
+        // Wrap the parent — child is reachable only through the parent's Ref.
+        let _wrapped = ParentResource::wrap(parent.clone(), lock);
+
+        // GC traces parent wrapper → visitRef on child → parent's ref
+        // transitions strong→weak, removeStrongRef() called once.
+        // strongRefcount = 1 (only our direct ref remains strong).
+        crate::Harness::request_gc(lock);
+        assert_eq!(child.strong_refcount(), 1);
+
+        // Drop parent Rust ref. JS wrapper keeps parent alive.
+        std::mem::drop(parent);
+
+        // Move child out so we can observe it after GC collects the parent.
+        child_holder = Some(child);
+        Ok(())
+    });
+
+    let child = child_holder.expect("child not set");
+
+    // Second GC: parent's JS wrapper is unreachable → parent collected →
+    // parent's child Ref drops → wrappable_remove_strong_ref called.
+    //
+    // With the bug: parent's ref has strong=false but remove_strong_ref
+    // always passes true → removeStrongRef() called → strongRefcount
+    // goes from 1 to 0, but our ref is still strong → should be 1!
+    //
+    // With the fix: strong=false is threaded through → no removeStrongRef
+    // call → strongRefcount stays at 1 (correct).
+    harness.run_in_context(|lock, _ctx| {
+        crate::Harness::request_gc(lock);
+        assert_eq!(
+            child.strong_refcount(),
+            1,
+            "strong refcount underflowed — \
+            wrappable_remove_strong_ref passed strong=true for a traced (weak) ref"
+        );
+        Ok(())
+    });
+}
+
 /// A Rust resource holds an `Rc<NativeState>`. After wrapping for JS and
-/// dropping the Rust `Ref`, the native state is kept alive by the CppgcShim.
+/// dropping the Rust `Ref`, the native state is kept alive by the `CppgcShim`.
 /// Minor (young-generation) GC must collect the wrapper and drop the native
-/// state — proving the ResetRoot / detachLater path works for Rust resources.
+/// state — proving the `ResetRoot` / `detachLater` path works for Rust resources.
 #[test]
 fn rc_native_object_dropped_on_minor_gc() {
     NATIVE_STATE_DROPS.store(0, Ordering::SeqCst);

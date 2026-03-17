@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 //! Tests for resource method callbacks.
 //!
 //! These tests ensure that resource methods can be called from JavaScript and that
@@ -209,7 +213,7 @@ impl MathResource {
 fn static_method_callable_on_class() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let constructor = lock.function_template_of::<MathResource>();
+        let constructor = jsg::resource::function_template_of::<MathResource>(lock);
         ctx.set_global("MathResource", constructor.into());
 
         let result: Number = ctx.eval(lock, "MathResource.add(2, 3)").unwrap();
@@ -227,7 +231,7 @@ fn instance_and_static_methods_coexist() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
         // Expose the class constructor as a global
-        let constructor = lock.function_template_of::<MathResource>();
+        let constructor = jsg::resource::function_template_of::<MathResource>(lock);
         ctx.set_global("MathResource", constructor.into());
 
         // Allocate and expose an instance as a global
@@ -255,7 +259,7 @@ fn instance_and_static_methods_coexist() {
 fn static_method_result_return_type() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let constructor = lock.function_template_of::<MathResource>();
+        let constructor = jsg::resource::function_template_of::<MathResource>(lock);
         ctx.set_global("MathResource", constructor.into());
 
         let result: String = ctx.eval(lock, "MathResource.greet('Rust')").unwrap();
@@ -269,7 +273,7 @@ fn static_method_result_return_type() {
 fn static_method_throws_exception() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let constructor = lock.function_template_of::<MathResource>();
+        let constructor = jsg::resource::function_template_of::<MathResource>(lock);
         ctx.set_global("MathResource", constructor.into());
 
         // Valid call succeeds
@@ -340,7 +344,7 @@ impl ConstantResource {
 fn static_constant_accessible_on_constructor() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let constructor = lock.function_template_of::<ConstantResource>();
+        let constructor = jsg::resource::function_template_of::<ConstantResource>(lock);
         ctx.set_global("ConstantResource", constructor.into());
 
         let result: Number = ctx.eval(lock, "ConstantResource.MAX_SIZE").unwrap();
@@ -381,7 +385,7 @@ fn static_constant_accessible_on_instance() {
 fn static_constant_is_read_only() {
     let harness = crate::Harness::new();
     harness.run_in_context(|lock, ctx| {
-        let constructor = lock.function_template_of::<ConstantResource>();
+        let constructor = jsg::resource::function_template_of::<ConstantResource>(lock);
         ctx.set_global("ConstantResource", constructor.into());
 
         // Attempt to overwrite should silently fail (strict mode would throw).
@@ -404,7 +408,7 @@ fn static_constant_coexists_with_methods() {
     harness.run_in_context(|lock, ctx| {
         let resource = ConstantResource::alloc(lock, ConstantResource {});
 
-        let constructor = lock.function_template_of::<ConstantResource>();
+        let constructor = jsg::resource::function_template_of::<ConstantResource>(lock);
         ctx.set_global("ConstantResource", constructor.into());
 
         let wrapped = ConstantResource::wrap(resource, lock);

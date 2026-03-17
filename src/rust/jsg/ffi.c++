@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 #include "ffi.h"
 
 #include <workerd/jsg/jsg.h>
@@ -420,8 +424,8 @@ DEFINE_TYPED_ARRAY_GET(bigint64_array, BigInt64Array, int64_t)
 DEFINE_TYPED_ARRAY_GET(biguint64_array, BigUint64Array, uint64_t)
 
 // Global<T>
-void global_reset(Global* value) {
-  auto* glbl = global_as_ref_from_ffi<v8::Value>(*value);
+void global_reset(Global& value) {
+  auto* glbl = global_as_ref_from_ffi<v8::Value>(value);
   glbl->Reset();
 }
 
@@ -441,17 +445,23 @@ const uintptr_t* wrappable_data(const Wrappable& wrappable) {
   return wrappable.data;
 }
 
-void wrappable_set_type_id(Wrappable& wrappable, uintptr_t type_id) {
+uint wrappable_strong_refcount(const Wrappable& wrappable) {
+  return wrappable.getStrongRefcount();
+}
+
+void wrappable_set_type_id(Wrappable& wrappable, uintptr_t type_id_lo, uintptr_t type_id_hi) {
 #ifndef NDEBUG
-  wrappable.debug_type_id = type_id;
+  wrappable.debug_type_id[0] = type_id_lo;
+  wrappable.debug_type_id[1] = type_id_hi;
 #endif
 }
 
-uintptr_t wrappable_type_id(const Wrappable& wrappable) {
+const uintptr_t* wrappable_type_id(const Wrappable& wrappable) {
 #ifndef NDEBUG
   return wrappable.debug_type_id;
 #else
-  return 0;
+  static const uintptr_t zero[2] = {0, 0};
+  return zero;
 #endif
 }
 
@@ -472,17 +482,20 @@ void wrappable_add_strong_ref(Wrappable& wrappable) {
   wrappable.addStrongRef();
 }
 
-void wrappable_remove_strong_ref(Wrappable& wrappable) {
+void wrappable_remove_strong_ref(Wrappable& wrappable, bool is_strong) {
   // maybeDeferDestruction() requires a kj::Own<Wrappable> to take ownership of.
   // We must temporarily increment the refcount via addRef() to create that handle.
   //
   // Refcount accounting:
-  //   addRef(wrappable)      �� +1 (creates `own`)
+  //   addRef(wrappable)      → +1 (creates `own`)
   //   maybeDeferDestruction  → internally stores `own` in RefToDelete
-  //   ~RefToDelete           → calls removeStrongRef() for GC tracking, drops `own` → -1
+  //   ~RefToDelete           → if is_strong: calls removeStrongRef(), then drops `own` → -1
   // Net effect: 0 (the actual kj::Rc decrement happens later when Rust drops the KjRc).
+  //
+  // is_strong must match the Ref's current strong flag. If GC tracing already transitioned
+  // the ref to weak (strong=false), passing true here would double-decrement strongRefcount.
   auto own = kj::addRef(wrappable);
-  wrappable.maybeDeferDestruction(true, kj::mv(own), &wrappable);
+  wrappable.maybeDeferDestruction(is_strong, kj::mv(own), &wrappable);
 }
 
 void wrappable_visit_ref(

@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 use std::cell::Cell;
 use std::fmt;
 use std::ops::Deref;
@@ -51,8 +55,9 @@ pub fn alloc<R: Resource + 'static>(lock: &Lock, resource: R) -> Ref<R> {
 ///
 /// **GC integration:**
 /// - On `Clone`, calls `wrappable_add_strong_ref` (C++ `addStrongRef`).
-/// - On `Drop`, calls `wrappable_remove_strong_ref` (C++ `removeStrongRef` +
-///   `maybeDeferDestruction`), then fields drop in declaration order.
+/// - On `Drop`, calls `wrappable_remove_strong_ref` with the ref's current
+///   `strong` flag (C++ `maybeDeferDestruction`), then fields drop in
+///   declaration order.
 pub struct Ref<R: Resource> {
     /// Shared ownership of the Rust resource.
     rc: Rc<R>,
@@ -85,6 +90,12 @@ impl<R: Resource> Ref<R> {
             visitor,
         );
     }
+
+    /// Returns the C++ Wrappable's strong reference count.
+    #[cfg(debug_assertions)]
+    pub fn strong_refcount(&self) -> u32 {
+        self.wrappable.strong_refcount()
+    }
 }
 
 impl<R: Resource> Deref for Ref<R> {
@@ -111,7 +122,7 @@ impl<R: Resource> Clone for Ref<R> {
 
 impl<R: Resource> Drop for Ref<R> {
     fn drop(&mut self) {
-        self.wrappable.remove_strong_ref();
+        self.wrappable.remove_strong_ref(self.strong.get());
     }
 }
 
@@ -266,4 +277,24 @@ pub unsafe fn unwrap_ref<R: Resource>(
         parent: Cell::new(None),
         strong: Cell::new(true),
     })
+}
+
+/// Returns the constructor function for a resource type as a `Local<Function>`.
+///
+/// Lazily creates and caches the `FunctionTemplate` in the `Realm` on first call.
+/// The returned function can be exposed as a global (e.g., `ctx.set_global("MyClass", func)`).
+pub fn function_template_of<'a, R: Resource + 'static>(
+    lock: &mut Lock,
+) -> v8::Local<'a, v8::Function> {
+    let isolate = lock.isolate();
+    let constructor = lock.realm().get_constructor::<R>(isolate);
+    // SAFETY: `isolate` is valid and locked (Lock invariant). `constructor` is a valid
+    // Global<FunctionTemplate> cached in the Realm. Inlined from `as_local_function` to
+    // avoid re-borrowing `self` while `constructor` holds an immutable borrow through `realm()`.
+    unsafe {
+        v8::Local::from_ffi(
+            isolate,
+            v8::ffi::function_template_get_function(isolate.as_ffi(), constructor.as_ffi_ref()),
+        )
+    }
 }

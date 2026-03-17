@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 //! V8 JavaScript engine bindings and garbage collector integration.
 //!
 //! This module provides Rust wrappers for V8 types and integration with the C++ `Wrappable`
@@ -273,21 +277,26 @@ pub mod ffi {
         ) -> u64;
 
         // Global<T>
-        pub unsafe fn global_reset(value: *mut Global);
+        pub unsafe fn global_reset(value: Pin<&mut Global>);
         pub unsafe fn global_clone(isolate: *mut Isolate, value: &Global) -> Global;
         pub unsafe fn global_to_local(isolate: *mut Isolate, value: &Global) -> Local;
 
         // Wrappable - data access (used by wrappable_invoke_* callbacks)
         pub unsafe fn wrappable_data(wrappable: &Wrappable) -> *const usize;
-        pub unsafe fn wrappable_set_type_id(wrappable: Pin<&mut Wrappable>, type_id: usize);
-        pub unsafe fn wrappable_type_id(wrappable: &Wrappable) -> usize;
+        pub unsafe fn wrappable_strong_refcount(wrappable: &Wrappable) -> u32;
+        pub unsafe fn wrappable_set_type_id(
+            wrappable: Pin<&mut Wrappable>,
+            type_id_lo: usize,
+            type_id_hi: usize,
+        );
+        pub unsafe fn wrappable_type_id(wrappable: &Wrappable) -> *const usize;
 
         // Wrappable lifecycle — KjRc<Wrappable> for reference-counted ownership
         pub unsafe fn wrappable_new(data_ptr: usize, vtable_ptr: usize) -> KjRc<Wrappable>;
 
         pub unsafe fn wrappable_to_rc(wrappable: Pin<&mut Wrappable>) -> KjRc<Wrappable>;
         pub unsafe fn wrappable_add_strong_ref(wrappable: Pin<&mut Wrappable>);
-        pub unsafe fn wrappable_remove_strong_ref(wrappable: Pin<&mut Wrappable>);
+        pub unsafe fn wrappable_remove_strong_ref(wrappable: Pin<&mut Wrappable>, is_strong: bool);
         pub unsafe fn wrappable_visit_ref(
             wrappable: Pin<&mut Wrappable>,
             ref_parent: *mut usize,
@@ -1159,7 +1168,7 @@ impl<T> Global<T> {
     /// The caller must ensure the global handle is valid.
     pub unsafe fn reset(&mut self) {
         unsafe {
-            ffi::global_reset(&raw mut self.handle);
+            ffi::global_reset(Pin::new_unchecked(&mut self.handle));
         }
     }
 }
@@ -1364,6 +1373,15 @@ impl TraitObjectPtr {
     pub(crate) fn from_raw(ptr: *mut dyn GarbageCollected) -> Self {
         // SAFETY: a fat pointer is layout-equivalent to [*mut (); 2].
         let [data, vtable]: [*mut (); 2] = unsafe { std::mem::transmute(ptr) };
+
+        // Casting a fat pointer to *mut () is guaranteed to yield the data pointer.
+        // If the transmuted layout ever diverges from [data, vtable], this catches it.
+        debug_assert_eq!(
+            data.cast::<()>(),
+            ptr.cast::<()>(),
+            "fat pointer layout assumption violated: expected [data, vtable]"
+        );
+
         Self {
             data: NonNull::new(data).expect("Rc::into_raw returned null"),
             vtable: vtable as usize,
@@ -1734,22 +1752,30 @@ impl WrappableRc {
 
     /// Decrements the strong reference count and potentially defers destruction.
     ///
-    /// Called when a `Ref<R>` is dropped. Calls `removeStrongRef` +
-    /// `maybeDeferDestruction` on the C++ side, then the `KjRc` drop (when
-    /// the last `WrappableRc` clone goes away) handles the final refcount decrement.
-    pub(crate) fn remove_strong_ref(&mut self) {
-        unsafe { ffi::wrappable_remove_strong_ref(self.as_pin_mut()) };
+    /// Called when a `Ref<R>` is dropped. Calls `maybeDeferDestruction` on
+    /// the C++ side with the ref's current `strong` flag. If `is_strong` is
+    /// true, `~RefToDelete` will call `removeStrongRef()`; if false (the ref
+    /// was already weakened by GC tracing), it skips the decrement.
+    pub(crate) fn remove_strong_ref(&mut self, is_strong: bool) {
+        unsafe { ffi::wrappable_remove_strong_ref(self.as_pin_mut(), is_strong) };
+    }
+
+    /// Returns the current strong reference count from the C++ Wrappable.
+    #[cfg(debug_assertions)]
+    pub(crate) fn strong_refcount(&self) -> u32 {
+        unsafe { ffi::wrappable_strong_refcount(&*self.handle.get()) }
     }
 
     #[cfg(debug_assertions)]
     pub(crate) fn set_type_id(&mut self, type_id: std::any::TypeId) {
-        let bits: usize = unsafe { std::mem::transmute(type_id) };
-        unsafe { ffi::wrappable_set_type_id(self.as_pin_mut(), bits) };
+        let [lo, hi]: [usize; 2] = unsafe { std::mem::transmute(type_id) };
+        unsafe { ffi::wrappable_set_type_id(self.as_pin_mut(), lo, hi) };
     }
 
     #[cfg(debug_assertions)]
     fn type_id(&self) -> std::any::TypeId {
-        let bits = unsafe { ffi::wrappable_type_id(&*self.handle.get()) };
+        let ptr = unsafe { ffi::wrappable_type_id(&*self.handle.get()) };
+        let bits: [usize; 2] = unsafe { [*ptr, *ptr.add(1)] };
         unsafe { std::mem::transmute(bits) }
     }
 

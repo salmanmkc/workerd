@@ -156,7 +156,7 @@ The macro generates type-checking code that matches JavaScript values to enum va
 
 ### Garbage Collection
 
-Resources are automatically integrated with V8's garbage collector through the C++ `Wrappable` base class. The macro automatically generates a `GarbageCollected` implementation that traces fields requiring GC integration:
+Resources are automatically integrated with V8's garbage collector through the C++ `Wrappable` base class. The macro generates a `GarbageCollected` implementation that traces fields requiring GC integration:
 
 - `Ref<T>` fields - traces the underlying resource
 - `WeakRef<T>` fields - weak reference (no-op trace, does not keep the target alive)

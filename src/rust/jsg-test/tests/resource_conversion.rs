@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 //! Tests for resource `ToJS` and `FromJS` macro-generated implementations.
 //!
 //! These tests verify the automatically derived `ToJS` and `FromJS` implementations

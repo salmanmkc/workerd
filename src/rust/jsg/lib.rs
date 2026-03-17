@@ -1,3 +1,7 @@
+// Copyright (c) 2026 Cloudflare, Inc.
+// Licensed under the Apache 2.0 license found in the LICENSE file or at:
+//     https://opensource.org/licenses/Apache-2.0
+
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::future::Future;
@@ -558,19 +562,15 @@ impl Lock {
     /// # Safety
     /// The caller must ensure that `isolate` is a valid pointer to an `Isolate`.
     pub unsafe fn from_isolate_ptr(isolate: *mut v8::ffi::Isolate) -> Self {
-        Self {
-            isolate: unsafe { v8::IsolatePtr::from_ffi(isolate) },
-        }
+        let isolate = unsafe { v8::IsolatePtr::from_ffi(isolate) };
+        // SAFETY: Lock guarantees the isolate is valid
+        assert!(unsafe { isolate.is_locked() });
+        Self { isolate }
     }
 
     /// Returns the isolate associated with this lock.
     pub fn isolate(&self) -> v8::IsolatePtr {
         self.isolate
-    }
-
-    pub fn is_locked(&self) -> bool {
-        // SAFETY: Lock guarantees the isolate is valid
-        unsafe { self.isolate.is_locked() }
     }
 
     pub fn new_object<'a>(&mut self) -> v8::Local<'a, v8::Object> {
@@ -609,26 +609,6 @@ impl Lock {
     /// ```
     pub fn feature_flags(&mut self) -> compatibility_date_capnp::compatibility_flags::Reader<'_> {
         self.realm().feature_flags.reader()
-    }
-
-    /// Returns the constructor function for a resource type as a `Local<Function>`.
-    ///
-    /// Lazily creates and caches the `FunctionTemplate` in the `Realm` on first call.
-    /// The returned function can be exposed as a global (e.g., `ctx.set_global("MyClass", func)`).
-    pub fn function_template_of<'a, R: Resource + 'static>(
-        &mut self,
-    ) -> v8::Local<'a, v8::Function> {
-        let isolate = self.isolate();
-        let constructor = self.realm().get_constructor::<R>(isolate);
-        // SAFETY: `isolate` is valid and locked (Lock invariant). `constructor` is a valid
-        // Global<FunctionTemplate> cached in the Realm. Inlined from `as_local_function` to
-        // avoid re-borrowing `self` while `constructor` holds an immutable borrow through `realm()`.
-        unsafe {
-            v8::Local::from_ffi(
-                isolate,
-                v8::ffi::function_template_get_function(isolate.as_ffi(), constructor.as_ffi_ref()),
-            )
-        }
     }
 
     /// Throws an error as a V8 exception.
@@ -822,6 +802,7 @@ impl Realm {
 
 impl Drop for Realm {
     fn drop(&mut self) {
+        // SAFETY: Lock guarantees the isolate is valid
         debug_assert!(
             unsafe { self.isolate.is_locked() },
             "Realm must be dropped while holding the isolate lock"
